@@ -1,0 +1,13 @@
+.git
+.gitignore
+.DS_Store
+*.log
+vendor/
+dist/
+bin/
+*.test
+*.out
+.env
+docker-compose.yml
+Dockerfile
+README.md
