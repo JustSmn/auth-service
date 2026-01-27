@@ -1,8 +1,13 @@
 package handlers
 
 import (
-	"auth-service/internal/service"
+	"errors"
+	"github.com/JustSmn/auth-service/internal/service"
 	"net/http"
+)
+
+var (
+	ErrUserAlreadyExists = errors.New("user already exists")
 )
 
 type RegisterHandler struct {
@@ -16,6 +21,7 @@ func NewRegisterHandler(userService service.UserService) *RegisterHandler {
 }
 
 func (reg *RegisterHandler) HandleRegister(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
 	username, password, ok := r.BasicAuth()
 	if !ok {
 		w.WriteHeader(http.StatusUnauthorized)
@@ -27,13 +33,13 @@ func (reg *RegisterHandler) HandleRegister(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	err := reg.UserService.CreateUser(username, password)
+	err := reg.UserService.CreateUser(ctx, username, password)
 	if err != nil {
-		if err.Error() == "user already exists" {
+		if errors.Is(err, ErrUserAlreadyExists) {
 			w.WriteHeader(http.StatusConflict)
-			return
+		} else {
+			w.WriteHeader(http.StatusInternalServerError)
 		}
-		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
 

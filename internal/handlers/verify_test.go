@@ -1,7 +1,10 @@
 package handlers
 
 import (
+	"encoding/json"
 	"errors"
+	"github.com/stretchr/testify/assert"
+	"go.uber.org/mock/gomock"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -12,131 +15,110 @@ var (
 	ErrTokenExpired = errors.New("token expired")
 )
 
-type mockUsersService struct {
-	validateCredentialsFunc func(username, password string) (bool, error)
-	generateTokenFunc       func(username string) (string, error)
-	refreshTokenFunc        func(token string) (string, error)
-}
-
-func (m *mockUsersService) ValidateCredentials(username, password string) (bool, error) {
-	if m.validateCredentialsFunc != nil {
-		return m.validateCredentialsFunc(username, password)
-	}
-	return false, nil
-}
-
-func (m *mockUsersService) GenerateToken(username string) (string, error) {
-	if m.generateTokenFunc != nil {
-		return m.generateTokenFunc(username)
-	}
-	return "", nil
-}
-
-func (m *mockUsersService) RefreshToken(token string) (string, error) {
-	if m.refreshTokenFunc != nil {
-		return m.refreshTokenFunc(token)
-	}
-	return "", nil
-}
-
 func TestHandleVerify_Success(t *testing.T) {
-	mock := &mockUserService{
-		refreshTokenFunc: func(token string) (string, error) {
-			return "new-token-123", nil
-		},
-	}
+	helper := NewTestHelper(t)
+	defer helper.Finish()
 
-	handler := NewVerifyHandler(mock)
+	helper.UserService.EXPECT().
+		RefreshToken(gomock.Any(), "old-token").
+		Return("new-token-123", nil)
+
+	handler := NewVerifyHandler(helper.UserService)
+
 	req := httptest.NewRequest("GET", "/verify", nil)
 	req.Header.Set("Authorization", "Bearer old-token")
-
 	rr := httptest.NewRecorder()
+
 	handler.HandleVerify(rr, req)
 
-	if rr.Code != http.StatusOK {
-		t.Errorf("expected 200, got %d", rr.Code)
-	}
+	assert.Equal(t, http.StatusOK, rr.Code, "should return 200 on success")
+	assert.Equal(t, "application/json", rr.Header().Get("Content-Type"), "should return JSON")
 
-	if rr.Header().Get("Authorization") != "Bearer new-token-123" {
-		t.Errorf("wrong token in header")
-	}
+	// Парсим JSON ответ
+	var response map[string]interface{}
+	err := json.Unmarshal(rr.Body.Bytes(), &response)
+	assert.NoError(t, err)
+	assert.Equal(t, "new-token-123", response["access_token"])
+	assert.Equal(t, "Bearer", response["token_type"])
 }
 
 func TestHandleVerify_NoAuthHeader(t *testing.T) {
-	mock := &mockUserService{}
-	handler := NewVerifyHandler(mock)
-	req := httptest.NewRequest("GET", "/verify", nil)
+	helper := NewTestHelper(t)
+	defer helper.Finish()
 
+	handler := NewVerifyHandler(helper.UserService)
+
+	req := httptest.NewRequest("GET", "/verify", nil)
 	rr := httptest.NewRecorder()
 	handler.HandleVerify(rr, req)
 
-	if rr.Code != http.StatusUnauthorized {
-		t.Errorf("expected 401, got %d", rr.Code)
-	}
+	assert.Equal(t, http.StatusUnauthorized, rr.Code, "should return 401 without auth header")
 }
 
 func TestHandleVerify_WrongPrefix(t *testing.T) {
-	mock := &mockUserService{}
-	handler := NewVerifyHandler(mock)
+	helper := NewTestHelper(t)
+	defer helper.Finish()
+
+	handler := NewVerifyHandler(helper.UserService)
+
 	req := httptest.NewRequest("GET", "/verify", nil)
 	req.Header.Set("Authorization", "Token abc")
-
 	rr := httptest.NewRecorder()
+
 	handler.HandleVerify(rr, req)
 
-	if rr.Code != http.StatusUnauthorized {
-		t.Errorf("expected 401, got %d", rr.Code)
-	}
+	assert.Equal(t, http.StatusUnauthorized, rr.Code, "should return 401 with wrong auth prefix")
 }
 
 func TestHandleVerify_EmptyToken(t *testing.T) {
-	mock := &mockUserService{}
-	handler := NewVerifyHandler(mock)
+	helper := NewTestHelper(t)
+	defer helper.Finish()
+
+	handler := NewVerifyHandler(helper.UserService)
+
 	req := httptest.NewRequest("GET", "/verify", nil)
 	req.Header.Set("Authorization", "Bearer ")
-
 	rr := httptest.NewRecorder()
+
 	handler.HandleVerify(rr, req)
 
-	if rr.Code != http.StatusUnauthorized {
-		t.Errorf("expected 401, got %d", rr.Code)
-	}
+	assert.Equal(t, http.StatusUnauthorized, rr.Code, "should return 401 with empty token")
 }
 
 func TestHandleVerify_ServiceError(t *testing.T) {
-	mock := &mockUserService{
-		refreshTokenFunc: func(token string) (string, error) {
-			return "", ErrInvalidToken
-		},
-	}
+	helper := NewTestHelper(t)
+	defer helper.Finish()
 
-	handler := NewVerifyHandler(mock)
+	helper.UserService.EXPECT().
+		RefreshToken(gomock.Any(), "bad-token").
+		Return("", ErrInvalidToken)
+
+	handler := NewVerifyHandler(helper.UserService)
+
 	req := httptest.NewRequest("GET", "/verify", nil)
 	req.Header.Set("Authorization", "Bearer bad-token")
-
 	rr := httptest.NewRecorder()
+
 	handler.HandleVerify(rr, req)
 
-	if rr.Code != http.StatusInternalServerError {
-		t.Errorf("expected 500, got %d", rr.Code)
-	}
+	assert.Equal(t, http.StatusInternalServerError, rr.Code, "should return 500 on service error")
 }
 
 func TestHandleVerify_ExpiredToken(t *testing.T) {
-	mock := &mockUserService{
-		refreshTokenFunc: func(token string) (string, error) {
-			return "", ErrTokenExpired
-		},
-	}
+	helper := NewTestHelper(t)
+	defer helper.Finish()
 
-	handler := NewVerifyHandler(mock)
+	helper.UserService.EXPECT().
+		RefreshToken(gomock.Any(), "expired-token").
+		Return("", ErrTokenExpired)
+
+	handler := NewVerifyHandler(helper.UserService)
+
 	req := httptest.NewRequest("GET", "/verify", nil)
 	req.Header.Set("Authorization", "Bearer expired-token")
-
 	rr := httptest.NewRecorder()
+
 	handler.HandleVerify(rr, req)
 
-	if rr.Code != http.StatusInternalServerError {
-		t.Errorf("expected 500, got %d", rr.Code)
-	}
+	assert.Equal(t, http.StatusInternalServerError, rr.Code, "should return 500 on expired token")
 }

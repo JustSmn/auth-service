@@ -11,4 +11,3 @@ bin/
 docker-compose.yml
 Dockerfile
 README.md
-migrations/  # пока не нужно

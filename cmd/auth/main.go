@@ -1,11 +1,12 @@
 package main
 
 import (
-	"auth-service/configs"
-	"auth-service/internal/handlers"
-	"auth-service/internal/service"
-	"auth-service/internal/store"
+	"database/sql"
 	"fmt"
+	"github.com/JustSmn/auth-service/configs"
+	"github.com/JustSmn/auth-service/internal/handlers"
+	"github.com/JustSmn/auth-service/internal/service"
+	"github.com/JustSmn/auth-service/internal/store"
 	"log"
 	"net/http"
 )
@@ -15,26 +16,20 @@ func main() {
 
 	// memoryStore := store.NewInMemoryStore()
 
-	var userStore store.UserStore
+	fmt.Println("Trying to connect to PostgreSQL...")
 
-	if cfg.DatabaseURL != "" && cfg.DatabaseURL != "in-memory" {
-
-		fmt.Println("Trying to connect to PostgreSQL...")
-
-		postgresStore, err := store.NewPostgreSQLStore(cfg.DatabaseURL)
-		if err != nil {
-			log.Fatalf("Failed to connect to PostgreSQL: %v", err)
-		}
-		defer postgresStore.Close()
-		userStore = postgresStore
-		fmt.Println("Connected to PostgreSQL on port ", cfg.DBPort)
-	} else {
-		userStore = store.NewInMemoryStore()
-		fmt.Println("Using InMemoryStore (only for tests)")
+	db, err := sql.Open("postgres", cfg.DatabaseURL)
+	if err != nil {
+		log.Fatalf("failed to  connect to PostgreSQL: %v", err)
 	}
 
+	postgresStore := store.NewPostgreSQLStore(db)
+	defer postgresStore.Close()
+
+	fmt.Println("Connected to PostgreSQL on port ", cfg.DBPort)
+
 	userService := &service.UserServiceImpl{
-		Store:     userStore,
+		Store:     postgresStore,
 		JWTSecret: cfg.JWTSecret,
 	}
 
@@ -46,7 +41,6 @@ func main() {
 	http.HandleFunc("/verify", verifyHandler.HandleVerify)
 	http.HandleFunc("/register", registerHandler.HandleRegister)
 
-	port := ":" + cfg.ServerPort
 	fmt.Println("Staring server on: ", cfg.ServerPort)
-	log.Fatal(http.ListenAndServe(port, nil))
+	log.Fatal(http.ListenAndServe(":"+cfg.ServerPort, nil))
 }

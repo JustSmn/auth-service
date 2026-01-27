@@ -1,95 +1,58 @@
 package handlers
 
 import (
+	"github.com/stretchr/testify/assert"
+	"go.uber.org/mock/gomock"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 )
 
-type mockUserService struct {
-	validateCredentialsFunc func(username, password string) (bool, error)
-	generateTokenFunc       func(username string) (string, error)
-	refreshTokenFunc        func(token string) (string, error)
-}
+func TestHandleLogin_Success(t *testing.T) {
+	helper := NewTestHelper(t)
+	defer helper.Finish()
 
-func (m *mockUserService) ValidateCredentials(username, password string) (bool, error) {
-	if m.validateCredentialsFunc != nil {
-		return m.validateCredentialsFunc(username, password)
-	}
-	return true, nil
-}
+	helper.SetupSuccessLogin("testuser", "testpass", "jwt-token-123")
 
-func (m *mockUserService) GenerateToken(username string) (string, error) {
-	if m.generateTokenFunc != nil {
-		return m.generateTokenFunc(username)
-	}
-	return "mock-token-" + username, nil
-}
-
-func (m *mockUserService) RefreshToken(token string) (string, error) {
-	if m.refreshTokenFunc != nil {
-		return m.refreshTokenFunc(token)
-	}
-	return "new-mock-token", nil
-}
-
-func TestHandleLogin_Succes(t *testing.T) {
-	mockService := &mockUserService{
-		validateCredentialsFunc: func(username, password string) (bool, error) {
-			return username == "testuser" && password == "testpass", nil
-		},
-		generateTokenFunc: func(username string) (string, error) {
-			return "jwt-token-for-" + username, nil
-		},
-	}
-
-	handler := NewAuthHandler(mockService)
+	handler := NewAuthHandler(helper.UserService)
 
 	req := httptest.NewRequest("POST", "/login", nil)
 	req.SetBasicAuth("testuser", "testpass")
-
 	rr := httptest.NewRecorder()
 
 	handler.HandleLogin(rr, req)
 
-	if rr.Code != http.StatusOK {
-		t.Errorf("expected status 200, got %d", rr.Code)
-	}
+	assert.Equal(t, http.StatusOK, rr.Code, "should return 200 on success")
 
-	authHeader := rr.Header().Get("Authorization")
-	expectedHeader := "Bearer jwt-token-for-testuser"
-	if authHeader != expectedHeader {
-		t.Errorf("expected header '%s', got '%s'", expectedHeader, authHeader)
-	}
+	assert.Equal(t, http.StatusOK, rr.Code)
+	assert.Contains(t, rr.Header().Get("Authorization"), "Bearer jwt-token-123")
 }
 
 func TestHandleLogin_InvalidPassword(t *testing.T) {
-	mockService := &mockUserService{
-		validateCredentialsFunc: func(username, password string) (bool, error) {
-			return false, nil
-		},
-	}
+	helper := NewTestHelper(t)
+	defer helper.Finish()
 
-	handler := NewAuthHandler(mockService)
+	helper.UserService.EXPECT().
+		ValidateCredentials(gomock.Any(), "testuser", "wrongpass").
+		Return(false, nil)
+
+	handler := NewAuthHandler(helper.UserService)
 
 	req := httptest.NewRequest("POST", "/login", nil)
 	req.SetBasicAuth("testuser", "wrongpass")
-
 	rr := httptest.NewRecorder()
+
 	handler.HandleLogin(rr, req)
 
-	if rr.Code != http.StatusUnauthorized {
-		t.Errorf("expected status 401, got %d", rr.Code)
-	}
-
-	if rr.Header().Get("Authorization") != "" {
-		t.Errorf("expected no Authorization header on failure")
-	}
+	assert.Equal(t, http.StatusUnauthorized, rr.Code, "should return 401 on invalid password")
+	assert.Empty(t, rr.Header().Get("Authorization"), "should not have Authorization header on failure")
 }
 
 func TestHandleLogin_NoAuthHeader(t *testing.T) {
-	mockService := &mockUserService{}
-	handler := NewAuthHandler(mockService)
+	helper := NewTestHelper(t)
+	defer helper.Finish()
+
+	handler := NewAuthHandler(helper.UserService)
 
 	// Запрос БЕЗ BasicAuth
 	req := httptest.NewRequest("POST", "/login", nil)
@@ -97,13 +60,27 @@ func TestHandleLogin_NoAuthHeader(t *testing.T) {
 	rr := httptest.NewRecorder()
 	handler.HandleLogin(rr, req)
 
-	if rr.Code != http.StatusUnauthorized {
-		t.Errorf("expected status 401, got %d", rr.Code)
-	}
+	assert.Equal(t, http.StatusUnauthorized, rr.Code, "should return 401 without auth header")
+	assert.Equal(t, `Basic realm="restricted"`, rr.Header().Get("WWW-Authenticate"), "should set WWW-Authenticate header")
+	assert.Empty(t, rr.Header().Get("Authorization"), "should not have Authorization header")
+}
 
-	// Должен быть WWW-Authenticate заголовок
-	wwwAuth := rr.Header().Get("WWW-Authenticate")
-	if wwwAuth == "" {
-		t.Errorf("expected WWW-Authenticate header")
-	}
+func TestHandleLogin_ServiceError(t *testing.T) {
+	helper := NewTestHelper(t)
+	defer helper.Finish()
+
+	// Настройка ошибки сервиса
+	helper.UserService.EXPECT().
+		ValidateCredentials(gomock.Any(), "testuser", "testpass").
+		Return(false, assert.AnError)
+
+	handler := NewAuthHandler(helper.UserService)
+
+	req := httptest.NewRequest("POST", "/login", nil)
+	req.SetBasicAuth("testuser", "testpass")
+	rr := httptest.NewRecorder()
+
+	handler.HandleLogin(rr, req)
+
+	assert.Equal(t, http.StatusInternalServerError, rr.Code)
 }

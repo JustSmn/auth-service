@@ -1,18 +1,24 @@
 package service
 
 import (
-	"auth-service/internal/store"
+	"context"
 	"fmt"
+	"github.com/JustSmn/auth-service/internal/store"
 	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/crypto/bcrypt"
 	"time"
 )
 
 type UserService interface {
-	ValidateCredentials(username, password string) (bool, error)
-	GenerateToken(username string) (string, error)
-	RefreshToken(token string) (string, error)
-	CreateUser(username, password string) error
+	ValidateCredentials(ctx context.Context, username, password string) (bool, error)
+	GenerateToken(ctx context.Context, username string) (string, error)
+	RefreshToken(ctx context.Context, token string) (string, error)
+	CreateUser(ctx context.Context, username, password string) error
+}
+
+type TokenClaims struct {
+	jwt.RegisteredClaims
+	Username string `json:"username"`
 }
 
 type UserServiceImpl struct {
@@ -20,7 +26,7 @@ type UserServiceImpl struct {
 	JWTSecret string
 }
 
-func (s *UserServiceImpl) ValidateCredentials(username, password string) (bool, error) {
+func (s *UserServiceImpl) ValidateCredentials(ctx context.Context, username, password string) (bool, error) {
 	user, err := s.Store.Get(username)
 	if err != nil {
 		return false, err
@@ -30,11 +36,14 @@ func (s *UserServiceImpl) ValidateCredentials(username, password string) (bool, 
 		[]byte(user.Password),
 		[]byte(password),
 	)
+	if err != nil {
+		return false, nil // ..., nil тк это не ошибка, просто не совпал пароль
+	}
 
-	return err == nil, nil
+	return true, nil
 }
 
-func (s *UserServiceImpl) CreateUser(username, password string) error {
+func (s *UserServiceImpl) CreateUser(ctx context.Context, username, password string) error {
 	hashedPassword, err := bcrypt.GenerateFromPassword(
 		[]byte(password),
 		bcrypt.DefaultCost,
@@ -43,29 +52,33 @@ func (s *UserServiceImpl) CreateUser(username, password string) error {
 		return fmt.Errorf("failed to hash password: %w", err)
 	}
 
-	return s.Store.Create(username, string(hashedPassword))
+	if err := s.Store.Create(username, string(hashedPassword)); err != nil {
+		return fmt.Errorf("failed to create user: %w", err)
+	}
+
+	return nil
 }
 
-func (s *UserServiceImpl) GenerateToken(username string) (string, error) {
-	claims := jwt.MapClaims{
-		"username": username,
-		"exp":      time.Now().Add(time.Hour).Unix(),
+func (s *UserServiceImpl) GenerateToken(ctx context.Context, username string) (string, error) {
+	claims := &TokenClaims{
+		Username: username,
+		RegisteredClaims: jwt.RegisteredClaims{
+			ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
+		},
 	}
 
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-
 	signedToken, err := token.SignedString([]byte(s.JWTSecret))
 	if err != nil {
-		return "", fmt.Errorf("Failed to sign token: %w", err)
+		return "", fmt.Errorf("failed to sign token: %w", err)
 	}
 
 	return signedToken, nil
 }
 
-func (s *UserServiceImpl) RefreshToken(tokenString string) (string, error) {
-	//Проверка старого токена
-	token, err := jwt.Parse(tokenString, func(token *jwt.Token) (interface{}, error) {
-		// Проверка тот ли алгоритм был использован?
+func (s *UserServiceImpl) RefreshToken(ctx context.Context, tokenString string) (string, error) {
+	claims := &TokenClaims{}
+	token, err := jwt.ParseWithClaims(tokenString, claims, func(token *jwt.Token) (interface{}, error) {
 		if token.Method != jwt.SigningMethodHS256 {
 			return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
 		}
@@ -79,19 +92,14 @@ func (s *UserServiceImpl) RefreshToken(tokenString string) (string, error) {
 		return "", jwt.ErrTokenInvalidClaims
 	}
 
-	//Достаем username из токена
-	claims, ok := token.Claims.(jwt.MapClaims)
-	if !ok {
-		return "", jwt.ErrTokenInvalidClaims
-	}
-	username, ok := claims["username"].(string)
-	if !ok {
-		return "", fmt.Errorf("username claim not found or invalid")
+	username := claims.Username
+	if username == "" {
+		return "", fmt.Errorf("username claim not found")
 	}
 
-	newToken, err := s.GenerateToken(username)
+	newToken, err := s.GenerateToken(ctx, username)
 	if err != nil {
-		return "", fmt.Errorf("Failed to create new token: %w", err)
+		return "", fmt.Errorf("failed to create new token: %w", err)
 	}
 
 	return newToken, nil

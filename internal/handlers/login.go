@@ -1,7 +1,7 @@
 package handlers
 
 import (
-	"auth-service/internal/service"
+	"github.com/JustSmn/auth-service/internal/service"
 	"net/http"
 )
 
@@ -16,6 +16,8 @@ func NewAuthHandler(userService service.UserService) *AuthHandler {
 }
 
 func (h *AuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+
 	username, password, ok := r.BasicAuth()
 	if !ok {
 		w.Header().Set("WWW-Authenticate", `Basic realm="restricted"`)
@@ -23,13 +25,17 @@ func (h *AuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	isValid, err := h.UserService.ValidateCredentials(username, password)
-	if err != nil || !isValid {
+	isValid, err := h.UserService.ValidateCredentials(ctx, username, password)
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	if !isValid {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
 
-	token, err := h.UserService.GenerateToken(username)
+	token, err := h.UserService.GenerateToken(ctx, username)
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		return
